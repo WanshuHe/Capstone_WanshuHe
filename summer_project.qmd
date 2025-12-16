@@ -1,0 +1,1148 @@
+---
+title: 'Project: Neural Fingerprints of Depression in the Tech Industry'
+author: "Wanshu He"
+date: "`r lubridate::today()`"
+format: 
+  html: 
+    embed-resources: true
+    toc: true 
+    toc_depth: 4
+editor_options: 
+  chunk_output_type: console
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+# Introduction
+
+In this project, I will conduct an data analyse project in Neural
+Fingerprint area. I will use an open dataset “Mental Health in Tech
+Survey” from Kaggle, which contains structured survey responses from
+tech industry employees. The dataset includes several thousand records,
+estimated between 2000 to 5000 entries along with supervisory labels
+indicating whether an individual has received any mental health
+diagnosis, e.g., depression, anxiety,and self-reporting of symptoms, and
+other related attributes.
+
+I will review introductory literatures on mental health prediction using
+survey data and familiarized myself with similar projects in the field.
+My programming skills in R for exploratory data analysis and machine
+learning are already at a beginner-to-intermediate level. I plan on
+developing further expertise in data wrangling and model evaluation. And
+will complete this project using a QMD file.
+
+**End Goal:**
+
+-   To conduct an EDA of the “Mental Health in Tech Survey” dataset,
+    uncovering the characteristics and distributions of various mental
+    health conditions, focus on depression among tech employees.
+
+-   To train and validate a supervised learning classification model
+    aimed at predicting depression risk based on survey responses.
+
+-   Ultimately, the project is intended to deepen our understanding of
+    how mental health neural fingerprints, here represented by
+    distinctive patterns in survey response data, may be used to inform
+    early diagnosis or intervention strategies.
+
+**Milestone 1 Goal:**
+
+-   **EDA:**
+
+    -   Clean and preprocess the dataset, e.g., handle missing values,
+        remove duplicates, encode categorical variables.
+
+    -   Visualize and analyze the distributions of various psychological
+        measures across the sample.
+
+    -   Identify key features that may correlate with depression
+        diagnosis, e.g., whether respondents have sought professional
+        help, frequency of depressive symptoms.
+
+    -   Document insights regarding differences in mental health status
+        in the tech industry based on demographic or work-related
+        variables.
+
+    -   Prepare an initial report and presentation summarizing EDA
+        results, including charts, histograms, and box plots.
+
+**Milestone 2 Goal:**
+
+-   **Modeling and Prediction:**
+
+    -   Engineer features from the dataset, ensuring that the structured
+        data is ready for machine learning.
+
+    -   Train several classification models, starting with logistic
+        regression, then moving on to tree-based methods such as Random
+        Forest or gradient boosting, and exploring simple neural
+        networks.
+
+    -   Evaluate the performance of the models using appropriate
+        metrics, like accuracy, precision, recall, F1-score, AUC and
+        perform cross-validation.
+
+    -   Identify the most discriminative features to build a “neural
+        fingerprint” of depression within the dataset.
+
+    -   Create a final project report and presentation summarizing the
+        model development, evaluation, potential limitations, and
+        implications for personalized mental health interventions.
+
+**Dataset Description**
+
+1.  **Dataset:** Mental Health in Tech Survey
+
+2.  **Brief Introduction:** This dataset is based on a survey conducted
+    among tech industry employees that gathers detailed self-reported
+    information on mental health. The survey covers aspects such as
+    depression, anxiety, stress, and impacts of the work environment on
+    psychological well-being.
+
+3.  **Data Characteristics:**
+
+    -   **Large scale:** Contains several thousand structured records.
+
+    -   **Supervised information:** Clear labels are provided indicating
+        whether respondents have received a mental health diagnosis.
+
+    -   **Tabular data:** The dataset is stored in a CSV format
+        facilitating direct data cleaning, exploration, feature
+        engineering, and machine learning analysis.
+
+**Link:** [Mental Health in Tech Survey –
+Kaggle](https://www.kaggle.com/datasets/osmi/mental-health-in-tech-survey)
+
+## Init packages
+
+```{r}
+#| message: false
+#| warning: false
+#| 
+
+library(conflicted)
+conflict_prefer("fastshap::explain", "fastshap")
+
+options(conflicts.policy = "depends.ok")
+devtools::source_url("https://github.com/jjcurtin/lab_support/blob/main/fun_ml.R?raw=true")
+devtools::source_url("https://github.com/jjcurtin/lab_support/blob/main/fun_plots.R?raw=true")
+devtools::source_url("https://github.com/jjcurtin/lab_support/blob/main/fun_eda.R?raw=true")
+devtools::source_url("https://github.com/jjcurtin/lab_support/blob/main/case_analysis.R?raw=true")
+
+tidymodels_conflictRules()
+library(dplyr, exclude = "explain")
+library(tidyverse)
+library(tidymodels)
+library(discrim, exclude = "smoothness")
+library(xfun, include.only = "cache_rds")
+library(cowplot, include.only = c("plot_grid"))
+library(baguette)
+library(keras, exclude = "get_weights")
+library(magrittr, exclude = c("set_names", "extract"))
+library(kableExtra, exclude = "group_rows")
+library(skimr)
+
+library(fastshap)
+library(shapviz)
+
+theme_set(theme_classic())
+options(tibble.width = Inf, dplyr.print_max=Inf)
+
+path_data <- "data"
+
+cl <- parallel::makePSOCKcluster(parallel::detectCores(logical = FALSE))
+doParallel::registerDoParallel(cl)
+
+rerun_setting <- FALSE
+
+```
+
+## Load and clean data
+
+```{r}
+data <- read_csv(here::here(path_data, "survey.csv"), show_col_types = FALSE) |> 
+  janitor::clean_names()
+glimpse(data)
+cat("Dataset dimensions:", dim(data), "\n")
+```
+
+The dataset contains several columns capturing personal, work, and
+mental health information of tech industry employees. Key columns
+include age, gender, family_history of mental illness, whether they have
+sought treatment for a mental health condition, how mental health issues
+interfere with work, company size, remote work status, and various
+questions about employer support for mental health.
+
+```{r}
+# Check for missing values in the dataset
+missing_values <- data |> 
+  summarise(across(everything(), ~ sum(is.na(.)))) 
+
+missing_values |> 
+  pivot_longer(cols = everything(), names_to = "Variable", values_to = "Missing Values") |> 
+  dplyr::filter(`Missing Values` > 0) |> 
+  print()
+
+# Check for outliers in the age variable
+age_summary <- data |> 
+  summarise(
+    min_age = min(age, na.rm = TRUE),
+    q1_age = quantile(age, 0.2, na.rm = TRUE),
+    median_age = median(age, na.rm = TRUE),
+    q3_age = quantile(age, 0.8, na.rm = TRUE),
+    max_age = max(age, na.rm = TRUE),
+    iqr_age = IQR(age, na.rm = TRUE)
+  )
+
+# Calculate outlier thresholds for age
+age_outlier_lower <- age_summary$q1_age - 1.5 * age_summary$iqr_age
+age_outlier_upper <- age_summary$q3_age + 1.5 * age_summary$iqr_age
+
+# Identify outliers for age
+age_outliers <- data |> 
+  dplyr::filter(age < age_outlier_lower | age > age_outlier_upper)
+
+cat("Outliers identified in the age variable:\n")
+print(age_outliers)
+
+# Show the age summary and outlier thresholds
+cat("\nAge Summary and Outlier Detection:\n")
+print(age_summary)
+cat("\nAge Outlier Lower Bound:", age_outlier_lower, "\n")
+cat("Age Outlier Upper Bound:", age_outlier_upper, "\n")
+```
+
+We first handle the key data quality issues identified in the dataset.
+
+#### 1. Missing Values
+
+The dataset contains missing values in several columns. We identified
+the following variables with missing values:
+
+-   **state:** 515 missing values
+
+-   **self_employed:** 18 missing values
+
+-   **work_interfere:** 264 missing values
+
+-   **comments:** 1096 missing values
+
+We handle the missing values as follows:
+
+-   **self_employed:** We replace missing values with "No" (assuming
+    that respondents who did not provide this information are likely not
+    self-employed).
+
+-   **work_interfere:** Missing values are treated as "Not applicable",
+    assuming these represent individuals who do not have a mental health
+    condition and therefore the question does not apply.
+
+-   **state:** This column is dropped since it is only applicable to US
+    respondents and contains many missing values for non-US respondents.
+
+-   **comments:** This column is also dropped, as it is not useful for
+    modeling.
+
+#### 2. Age Outliers
+
+The **age** variable contains several outliers, with extreme values that
+fall outside a plausible range. After summarizing the age distribution,
+we found the following:
+
+-   **Minimum Age:** -1726
+
+-   **Maximum Age:** 99999999999
+
+-   **Interquartile Range (IQR):** 9
+
+Using the IQR rule, we defined the following thresholds for identifying
+outliers in age:
+
+-   **Lower Bound:** 12.5
+
+-   **Upper Bound:** 51.5
+
+We identified 29 rows with age values outside this reasonable range.
+These rows include unrealistic ages, such as **-29**, **329**, and
+**99999999999**. These extreme values are likely input errors, and we
+will remove these outliers during preprocessing.
+
+#### 3. Gender Normalization
+
+The responses for **gender** were free-text, and many variations were
+present (e.g., "Male", "male", "Female", "female", "non-binary", etc.).
+We standardized these into three categories: **Male**, **Female**, and
+**Other** (for any non-binary or unclear responses).
+
+#### 4. Final Data Preprocessing
+
+After addressing the missing values and outliers, we proceed with the
+following transformations:
+
+-   **Self-employed:** Missing values are replaced with "No".
+
+-   **Work interfere:** NA values are replaced with "Not applicable".
+
+-   **Gender:** Responses are standardized into three categories: Male,
+    Female, Other.
+
+-   **Other columns (like comments and state):** Removed since they are
+    not useful for modeling.
+
+This cleaned and preprocessed dataset is now ready for further analysis
+and modeling.
+
+```{r}
+# Clean data
+data <- data |> 
+  select(-timestamp, -state, -contains("notes"), -comments) |> 
+  dplyr::filter(age >= 12.5, age <= 51.5) |> 
+  mutate(
+    self_employed = if_else(is.na(self_employed), "No", self_employed),
+    work_interfere = fct_explicit_na(as.factor(work_interfere), na_level = "Not applicable")
+  )
+
+data <- data |>
+  mutate(gender = as.factor(str_to_lower(gender))) |>  # Convert to lower case for uniformity
+  mutate(gender = case_when(
+    gender %in% c("m", "male", "male") ~ "Male",
+    gender %in% c("f", "female", "female") ~ "Female",
+    TRUE ~ "Other"
+  )) |> 
+  mutate(gender = factor(gender))
+
+data <- data |> 
+  mutate(across(where(is.character), as.factor)) |>
+  mutate(across(where(is.factor), ~ tidy_responses(.)))
+
+glimpse(data)
+```
+
+## EDA
+
+### Univariate Distributions
+
+We first explore individual features to understand their distributions:
+
+```{r}
+plot_univariate(data, "age", n_bins = 30)
+```
+
+The **age** distributionshows a concentration of respondents in 30,
+which is typical for a tech workforce. We have removed a few extreme
+values, so the ages now range from 18 to 52, with most respondents in
+their 20s and 30s.
+
+Next, we examine categorical variables:
+
+```{r}
+# Plot distribution
+categorical_vars <- c("gender", "country", "self_employed", "family_history", 
+                      "treatment", "work_interfere", "no_employees", "remote_work",
+                      "tech_company", "benefits", "care_options", "wellness_program",
+                      "seek_help", "anonymity", "leave", "mental_health_consequence",
+                      "phys_health_consequence", "coworkers", "supervisor",
+                      "mental_health_interview", "phys_health_interview",
+                      "mental_vs_physical", "obs_consequence")
+
+# Use three figure
+group_1 <- categorical_vars[1:8]
+group_2 <- categorical_vars[9:16]
+group_3 <- categorical_vars[17:24]
+
+missing_vars <- setdiff(c(group_1, group_2, group_3), colnames(data))
+if(length(missing_vars) > 0) {
+  cat("Missing variables:", paste(missing_vars, collapse = ", "), "\n")
+}
+
+group_1 <- setdiff(group_1, missing_vars)
+group_2 <- setdiff(group_2, missing_vars)
+group_3 <- setdiff(group_3, missing_vars)
+
+plots_group_1 <- map(group_1, ~ plot_bar(data, .x))
+plots_group_2 <- map(group_2, ~ plot_bar(data, .x))
+plots_group_3 <- map(group_3, ~ plot_bar(data, .x))
+
+cowplot::plot_grid(plotlist = plots_group_1, ncol = 2)
+cowplot::plot_grid(plotlist = plots_group_2, ncol = 2)
+cowplot::plot_grid(plotlist = plots_group_3, ncol = 2)
+```
+
+From the above bar charts, we observe:
+
+-   **Gender:** The majority of respondents are male, with a substantial
+    number of female respondents and a smaller fraction in the "other"
+    category.
+
+-   **Country:** A large proportion of responses come from the United
+    States, followed by other countries like India, UK, Canada, etc.
+    (The chart for country may be crowded due to many categories; the US
+    clearly dominates.)
+
+-   **Self Employed:** Most respondents are not self-employed (the vast
+    majority answered "No").
+
+-   **Family History:** A significant portion (around one-third to
+    one-half) have a family history of mental illness.
+
+-   **Work Interfere:** Responses vary; many indicate that mental health
+    issues **"sometimes"** interfere with work, with fewer saying
+    **"never"** or **"often"**. A number of responses are "Not
+    applicable" (those without a mental health condition).
+
+-   **No. of Employees:** The company sizes range widely. Many
+    respondents work in large organizations (e.g. "More than 1000"
+    employees) or mid-sized firms, with fewer in very small companies.
+
+-   **Remote Work:** A notable number of tech employees work remotely at
+    least 50% of the time, though on-site workers are also common.
+
+-   **Tech Company:** The majority of respondents work in tech companies
+    (as expected given the survey context, though some work in non-tech
+    organizations).
+
+-   **Mental Health Benefits:** It's roughly split – many companies
+    provide mental health benefits, but a significant number do not or
+    the respondents are not sure.
+
+-   **Knowledge of Care Options:** Many employees are not aware of
+    mental health care options provided by their employer, or report
+    that no resources are provided.
+
+-   **Wellness Program & Seek Help:** Similarly, a large fraction of
+    companies have not discussed mental health as part of wellness
+    programs, and resources to seek help are often not provided or not
+    known.
+
+-   **Anonymity:** Many respondents are unsure if anonymity is protected
+    when using mental health resources; clear "Yes" or "No" answers are
+    fewer, indicating uncertainty.
+
+-   **Leave:** The ease of taking medical leave for mental health
+    varies, with many responding "Somewhat easy" or "Somewhat
+    difficult", and others indicating it's very difficult. This suggests
+    mixed levels of support for mental health leave.
+
+-   **Mental/Physical Health Consequence:** A considerable number think
+    that discussing a mental health issue with employers could have
+    negative consequences (or are unsure), whereas fewer think the same
+    for physical health issues. This points to a stigma gap.
+
+-   **Coworkers/Supervisor:** Most people would be willing to discuss a
+    mental health issue with at least some of their coworkers or
+    supervisors, though some would not or are uncertain.
+
+-   **Interview:** Many would hesitate to bring up a mental health issue
+    in a job interview (a majority answered "No" or "Maybe"), whereas
+    discussing a physical health issue in an interview is also generally
+    avoided but slightly more people might consider it.
+
+-   **Mental vs Physical:** A sizable fraction feel that employers do
+    **not** take mental health as seriously as physical health (or are
+    unsure), highlighting a perceived disparity.
+
+-   **Observed Consequences:** Relatively few have directly observed
+    negative consequences for coworkers who had mental health
+    conditions, but the fact that any have is notable.
+
+Finally, consider the distribution of our target variable **treatment**:
+
+```{r}
+plot_bar(data, "treatment")
+```
+
+The **treatment**, whether the individual has sought treatment for a
+mental health condition, shows an imbalance: a substantial number of
+respondents answered "Yes", indicating they have sought treatment, but
+an even larger number answered "No".
+
+## Bivariate Analysis
+
+Now we explore relationships between features and the target
+**treatment**. We look for patterns that might indicate which factors
+relate to someone seeking help for a mental health condition.
+
+**Numerical vs Target:** For age, we check if there's a difference in
+age distribution between those who sought treatment and those who did
+not:
+
+```{r}
+plot_grouped_box_violin(data, x = "treatment", y = "age")
+```
+
+The violin and boxplot above compare **Age** for respondents who sought
+treatment vs those who did not. The distributions overlap heavily, and
+the median ages appear similar for both groups. This suggests that age
+is not a strong differentiator for seeking treatment in this sample –
+tech employees across the age spectrum have similar treatment-seeking
+rates.
+
+**Categorical vs Target:** Next, we examine several categorical features
+against the target. We will look at the proportion of people who sought
+treatment within each category of a given feature:
+
+```{r}
+# Function to plot proportion of Treatment "Yes" within each category of variable x
+plot_treatment_rate <- function(df, x) {
+  plot_grouped_barplot_percent(df, x = x, y = "treatment") +
+    labs(y = "Proportion seeking treatment")
+}
+
+features_to_check <- c("gender", "family_history", "self_employed", "remote_work", 
+                       "no_employees", "work_interfere", "benefits", "care_options")
+
+plots_bivariate <- map(features_to_check, ~ plot_treatment_rate(data, .x))
+cowplot::plot_grid(plotlist = plots_bivariate, ncol = 2)
+```
+
+From the proportional bar plots above, the following insights can be
+drawn:
+
+-   **Gender:** The proportion of individuals seeking treatment appears
+    fairly similar between males and females, with no major differences
+    between the two groups. However, the "Other" gender category has a
+    notably higher proportion of individuals seeking treatment. This
+    could be due to a smaller sample size in the "Other" category, but
+    it's still worth noting the trend.
+
+-   **Family History:** There is a distinct trend where respondents with
+    a family history of mental illness are more likely to seek
+    treatment. This could reflect either an increased awareness of
+    mental health issues or a genetic predisposition that makes
+    individuals more likely to pursue treatment.
+
+-   **Self Employed:** The treatment-seeking rates among self-employed
+    individuals and those employed by companies seem to be similar.
+    However, those who are self-employed appear to have a slightly lower
+    rate of seeking treatment. This could be influenced by workplace
+    structures or the lack of organizational support in self-employment.
+
+-   **Remote Work:** Remote workers show a somewhat higher proportion of
+    seeking treatment compared to on-site employees. This may suggest
+    that certain factors associated with remote work, such as work-life
+    balance or company culture, might influence mental health and
+    treatment-seeking behavior, though the difference is modest.
+
+-   **Company Size (no_employees):** There isn't a strong or consistent
+    trend in treatment-seeking behavior across different company sizes.
+    However, employees in companies with over 1000 employees show a
+    slightly higher treatment-seeking rate, while small companies show
+    varied responses. This suggests that company size alone might not be
+    the key factor influencing treatment-seeking behavior, or it may
+    interact with other factors like the availability of resources.
+
+-   **Work Interference:** This variable is a significant indicator.
+    Individuals who report that mental health issues "Often" interfere
+    with their work have a substantially higher likelihood of seeking
+    treatment. Even those who report "Sometimes" experience more
+    treatment-seeking behavior than those who say "Rarely" or "Never".
+    This aligns with expectations: the more an individual's mental
+    health affects their work, the more likely they are to seek help.
+
+-   **Mental Health Benefits:** Employees whose companies provide mental
+    health benefits have a noticeably higher rate of seeking treatment
+    compared to those who do not. This suggests that access to benefits,
+    or at least awareness of them, plays a key role in encouraging
+    individuals to seek mental health treatment. Respondents who were
+    unsure if their companies offered benefits had lower rates of
+    treatment-seeking, possibly due to a lack of awareness.
+
+-   **Care Options (Knowledge of Employer-Provided Care):** Similarly,
+    those who know about mental health care options available through
+    their employer show higher treatment-seeking rates. Individuals who
+    answered "No" or "Not sure" about available care options tend to
+    seek treatment less frequently. This indicates that knowledge and
+    awareness of available mental health resources are strongly linked
+    to treatment-seeking behavior.
+
+We can further check some other answer relationships:
+
+```{r}
+# Check employer support and stigma-related questions
+plot_grouped_barplot_percent(data, x = "mental_health_consequence", y = "treatment") +
+  labs(y = "Proportion seeking treatment")
+
+plot_grouped_barplot_percent(data, x = "leave", y = "treatment") +
+  labs(y = "Proportion seeking treatment")
+```
+
+#### Perceived Consequences - mental_health_consequence:
+
+Individuals who believe that discussing a mental health issue at work
+would have negative consequences (labeled as "Yes" in the plot) are
+slightly less likely to seek treatment compared to those who think there
+would be no negative consequences ("No" or "Maybe"). The proportion of
+treatment seekers is notably higher among those who feel that discussing
+mental health at work would not result in negative consequences. This
+suggests that stigma or fear of workplace repercussions may act as a
+deterrent for individuals seeking help, even outside of work.
+
+#### Ease of Leave:
+
+People who report that taking medical leave for mental health reasons
+would be "very difficult" or "somewhat difficult" are slightly less
+likely to seek treatment than those who find it "somewhat easy" or "very
+easy" to take leave. Those who feel that taking leave is easy likely
+work in a more supportive environment, which may encourage them to seek
+treatment without the fear of job-related consequences. Conversely, if
+individuals perceive it to be difficult to take leave, this might act as
+a barrier to seeking treatment.
+
+### Summary of EDA Insights:
+
+Our exploratory data analysis (EDA) suggests several factors that might
+influence an individual's decision to seek treatment:
+
+-   **Family history of mental illness**: Respondents with a family
+    history of mental health issues are more likely to seek treatment.
+
+-   **Work interference**: Those whose mental health issues interfere
+    with their work are more inclined to seek treatment.
+
+-   **Workplace support factors**: Having mental health benefits,
+    awareness of available care options, and supportive leave policies
+    are positively correlated with seeking treatment.
+
+-   **Stigma-related factors**: Fear of negative consequences related to
+    discussing mental health at work seems to discourage
+    treatment-seeking behavior.
+
+-   **Demographic factors**: Gender and remote work have a slight
+    influence on treatment-seeking, but these effects are less
+    pronounced compared to the other factors.
+
+These insights will inform our modeling process, helping to identify
+which features may be good predictors of will an individual seeks mental
+health treatment.
+
+## Feature Preparation
+
+Now, we use the tidymodels framework to create a preprocessing recipe
+that will handle:
+
+-   One-hot encoding of categorical variables.
+
+-   Scaling of numeric features.
+
+First, we split the data into training and test sets, we'll use 75% for
+training and hold out 25% for final testing:
+
+```{r}
+set.seed(123)
+data_split <- initial_split(data, prop = 0.75, strata = treatment)
+train_data <- training(data_split)
+test_data  <- testing(data_split)
+
+# Check class balance in training set
+train_data |> tab(treatment)
+```
+
+Since the target is balanced, we do not need to balance it. Next, we set
+up a preprocessing recipe. This recipe will be applied to our training
+data, and the same steps to test data for evaluation.
+
+Note, as there are columns have zero variance, we use step_zv to removes
+any columns with zero variance, addressing the issue of predictors like
+`country_bosnia_and_herzegovina`, `country_latvia`, and
+`country_uruguay`, which have no variability in the data.
+
+```{r}
+# Define a recipe for preprocessing
+rec <- recipe(treatment ~ ., data = train_data) |> 
+  update_role(treatment, new_role = "outcome") |> 
+  step_dummy(all_nominal_predictors()) |> 
+  step_zv(all_predictors()) |> 
+  step_normalize(all_numeric_predictors()) |> 
+  themis::step_upsample(treatment, over_ratio = 1)
+
+# Prepare the recipe on training data
+rec_prep <- prep(rec)
+```
+
+## Train model
+
+We will train and compare two different classification models:
+
+1.  **Logistic Regression**
+
+2.  **KNN**
+
+3.  **Random Forest**
+
+We will use cross-validation on the training set to tune hyperparameters
+and evaluate performance. We will use accuracy as metric.
+
+### Logistic Regression
+
+```{r}
+# Define logistic regression model specification
+log_spec <- logistic_reg(mode = "classification") |> 
+  set_engine("glm")  # using generalized linear model
+
+# Cross-validate logistic model on training set
+set.seed(123)
+cv_folds <- vfold_cv(train_data, v = 5, strata = treatment)
+log_res <- fit_resamples(
+  log_spec,
+  preprocessor = rec,   # the recipe handles preprocessing
+  resamples = cv_folds,
+  metrics = metric_set(accuracy, roc_auc)
+)
+
+collect_metrics(log_res)
+```
+
+### KNN
+
+```{r}
+# Define KNN model with tuning parameters
+knn_spec <- nearest_neighbor(
+    mode = "classification",
+    neighbors = tune()
+  ) |> 
+  set_engine("kknn")
+
+# Set up a grid of hyperparameter values to try
+knn_grid <- expand_grid(
+  neighbors = seq(1, 50, by = 2)
+)
+
+# Tune the KNN with CV
+set.seed(123)
+knn_res <- tune_grid(
+  knn_spec,
+  preprocessor = rec,
+  resamples = cv_folds,
+  grid = knn_grid,
+  metrics = metric_set(accuracy, roc_auc)
+)
+
+knn_res |> show_best(metric = "accuracy")
+```
+
+```{r}
+best_knn_params <- select_best(knn_res, metric = "accuracy")
+best_knn_params
+final_knn_spec <- finalize_model(knn_spec, best_knn_params)
+
+# Fit the final KNN model on the full training set
+final_knn_fit <- final_knn_spec |> 
+  fit(treatment ~ ., data = bake(rec_prep, new_data = NULL))
+```
+
+### Random Forest
+
+```{r}
+# Define random forest model with tuning parameters
+rf_spec <- rand_forest(
+    mode = "classification",
+    mtry = tune(),
+    min_n = tune(),
+    trees = 200
+  ) |> 
+  set_engine("ranger", importance = "impurity")
+
+# Set up a grid of hyperparameter
+rf_grid <- expand_grid(
+  mtry = c(5, 10, 15),
+  min_n = c(2, 5, 10)
+)
+
+# Tune the random forest with cross-validation
+set.seed(123)
+rf_res <- tune_grid(
+  rf_spec,
+  preprocessor = rec,
+  resamples = cv_folds,
+  grid = rf_grid,
+  metrics = metric_set(accuracy, roc_auc)
+)
+
+rf_res |> show_best(metric = "accuracy")
+```
+
+```{r}
+best_params <- select_best(rf_res, metric = "accuracy")
+best_params
+
+final_rf_spec <- finalize_model(rf_spec, best_params)
+
+# Fit the final model on the full training set
+final_rf_fit <- final_rf_spec |> 
+  fit(treatment ~ ., data = bake(rec_prep, new_data = NULL))
+```
+
+After training the models and tuning their hyperparameters, we observe
+the following results:
+
+-   **Logistic Regression**: The model achieved an accuracy of **80.8%**
+    and an ROC AUC of **0.842**. These metrics indicate a solid baseline
+    performance for the logistic regression model, providing a good
+    starting point for comparison with more complex models.
+
+-   **KNN**: The best KNN model achieved an accuracy of **74.9%**, with
+    a neighbor value of **29**. While this is lower than logistic
+    regression, KNN still provides a useful comparison with its simpler,
+    non-parametric approach.
+
+-   **Random Forest**: The best Random Forest model, with **mtry = 5**
+    and **min_n = 10**, achieved an accuracy of **81.6%**, outperforming
+    both logistic regression and KNN. This highlights the effectiveness
+    of the Random Forest model in capturing non-linear relationships in
+    the data.
+
+## Model Evaluation
+
+Now we evaluate our models on the test set.
+
+#### Logistic Regression
+
+```{r}
+# Apply preprocessing to test data
+test_processed <- bake(rec_prep, new_data = test_data)
+
+# Fit logistic on full training data
+final_log_fit <- log_spec |> fit(treatment ~ ., data = bake(rec_prep, new_data = NULL))
+
+# Predict on test data
+log_preds <- predict(final_log_fit, test_processed) |> bind_cols(test_processed |> select(treatment))
+log_metrics <- log_preds |> metrics(truth = treatment, estimate = .pred_class)
+log_conf <- log_preds |> conf_mat(truth = treatment, estimate = .pred_class)
+log_metrics
+log_conf
+```
+
+#### KNN
+
+```{r}
+# Predict using KNN model on test data
+knn_preds <- predict(final_knn_fit, test_processed) |> bind_cols(test_processed |> select(treatment))
+knn_metrics <- knn_preds |> metrics(truth = treatment, estimate = .pred_class)
+knn_conf <- knn_preds |> conf_mat(truth = treatment, estimate = .pred_class)
+knn_metrics
+knn_conf
+```
+
+#### Random Forest
+
+```{r}
+rf_preds <- predict(final_rf_fit, test_processed) |> bind_cols(test_processed |> select(treatment))
+rf_metrics <- rf_preds |> metrics(truth = treatment, estimate = .pred_class)
+rf_conf <- rf_preds |> conf_mat(truth = treatment, estimate = .pred_class)
+rf_metrics
+rf_conf
+```
+
+#### Confusion Matrix
+
+```{r}
+# Logistic Regression Confusion Matrix
+log_conf %>% autoplot(type = "heatmap") +
+  ggtitle("Confusion Matrix for Logistic Regression")
+
+# Random Forest Confusion Matrix
+rf_conf %>% autoplot(type = "heatmap") +
+  ggtitle("Confusion Matrix for Random Forest")
+
+# KNN Confusion Matrix
+knn_conf %>% autoplot(type = "heatmap") +
+  ggtitle("Confusion Matrix for KNN")
+
+```
+
+### Interpretation of Test Results:
+
+1.  **Logistic Regression:**
+
+    -   **Accuracy**: The logistic regression model achieved a test
+        accuracy of **79.5%**, which is fairly strong for a baseline
+        model.
+
+    -   **Confusion Matrix**: The matrix shows that 111 true negatives
+        (correctly predicted "no") and 134 true positives (correctly
+        predicted "yes") were identified. However, 43 false negatives
+        (missed "yes" cases) and 20 false positives (misclassified "no"
+        cases as "yes") are present. This suggests that while logistic
+        regression is effective, it occasionally fails to predict
+        certain "yes" cases, which could indicate limitations in
+        capturing more complex relationships.
+
+2.  **KNN:**
+
+    -   **Accuracy**: The KNN model's test accuracy is **73.1%**, which
+        is lower than logistic regression, indicating that KNN may not
+        perform as well on this particular dataset.
+
+    -   **Confusion Matrix**: For KNN, we observe 121 true negatives and
+        104 true positives. However, there are 33 false negatives and 50
+        false positives, indicating that the model struggles with both
+        misclassifying "yes" cases as "no" and vice versa. The lower
+        performance of KNN, shown by the **Kaplan-Meier score** of
+        0.461, supports that KNN's simplicity might not be capturing the
+        complexity of the data.
+
+3.  **Random Forest:**
+
+    -   **Accuracy**: The Random Forest model achieves an accuracy of
+        **80.8%**, matching the logistic regression's performance and
+        slightly outperforming KNN.
+
+    -   **Confusion Matrix**: With 102 true negatives and 147 true
+        positives, the Random Forest model exhibits a better
+        classification ability, correctly identifying more "yes" cases
+        (treatment-seeking individuals). It only misclassified 52 "no"
+        cases as "yes" and 7 "yes" cases as "no". This model also scores
+        the highest **Kaplan-Meier score** of **0.617**, indicating a
+        better balance between true positives and true negatives
+        compared to the other models.
+
+### Overall Insights:
+
+-   The **Random Forest** model outperforms both **Logistic Regression**
+    and **KNN** in terms of both accuracy and balance between
+    sensitivity and specificity, particularly in the ability to capture
+    non-linear relationships in the data.
+
+-   **Logistic Regression** performs well as a baseline but suffers from
+    misclassifying some of the treatment-seeking individuals.
+
+-   **KNN** shows the lowest accuracy and struggles with prediction, as
+    indicated by its lower **Kaplan-Meier** score.
+
+These results suggest that Random Forest is the most reliable model for
+predicting treatment-seeking behavior in this case.
+
+## Feature Importance Analysis Using SHAP
+
+While accuracy and confusion matrices tell us how well our models
+perform, they do not shed light on *why* a particular model makes its
+predictions. To gain deeper insights into the contribution of each
+feature, we conduct a feature importance analysis using Shapley Additive
+Explanations (SHAP). SHAP values decompose model predictions into
+additive feature contributions, offering both global importance scores
+and local explanations for individual observations. Understanding which
+variables most influence the predictions can help validate the model,
+uncover hidden relationships, and guide potential interventions.
+
+### Computing SHAP values for the Random Forest model
+
+We focus on the best-performing model (Random Forest) for SHAP analysis.
+To estimate SHAP values, we use the `fastshap` package to approximate
+Shapley values via Monte Carlo sampling and the `shapviz` package to
+visualize them. The following code prepares the data, computes
+approximate SHAP values for a sample of the training set, and creates a
+`shapviz` object for plotting.
+
+```{r}
+# Prepare the training data for SHAP analysis: bake the recipe to get numeric features
+train_processed <- bake(rec_prep, new_data = train_data) |>
+  dplyr::select(-treatment)
+
+# Define a prediction wrapper for fastshap that returns the probability of the positive class
+rf_pred <- function(object, newdata) {
+  # Use predict from parsnip; newdata must match train_processed structure
+  predict(object, new_data = newdata, type = "prob")[[".pred_yes"]]
+}
+```
+
+```{r}
+# To manage computational cost, sample a subset of the training data for SHAP computation
+shap_sample <- train_processed |>
+  dplyr::slice_sample(n = 50)
+
+# Compute approximate SHAP values for the final random forest model
+# nsim controls the number of Monte Carlo samples; increase for more accurate estimates
+shap_values <- fastshap::explain(
+  object = final_rf_fit,
+  X = shap_sample,
+  pred_wrapper = rf_pred,
+  nsim = 10
+)
+
+# Convert to shapviz object for plotting
+shp_viz <- shapviz::shapviz(shap_values, X = shap_sample)
+
+# Display the shapviz object structure
+shp_viz
+```
+
+### Visualizing SHAP importance
+
+After computing SHAP values, we can visualize global and local feature
+importance. The following plots show the mean absolute SHAP value for
+each feature, a beeswarm summary plot of SHAP values, and dependence
+plots for selected features. Replace `top_features` with the names of
+the most important variables identified in the SHAP importance plot.
+
+```{r}
+# Plot mean absolute SHAP values (global feature importance)
+sv_importance(shp_viz, show_numbers = TRUE) +
+  labs(title = "SHAP Feature Importance (Random Forest)",
+       subtitle = "Mean absolute SHAP values across sampled training observations")
+
+# Show a beeswarm (summary) plot of SHAP values
+sv_importance(shp_viz, kind = "beeswarm") +
+  labs(title = "SHAP Beeswarm Summary Plot",
+       subtitle = "Distribution of SHAP values per feature (sampled data)")
+```
+
+```{r}
+# Set top_features based on the SHAP feature importance plot
+top_features <- c("work_interfere_not_applicable", 
+                  "work_interfere_sometimes", 
+                  "family_history_yes", 
+                  "work_interfere_often", 
+                  "care_options_yes", 
+                  "work_interfere_rarely", 
+                  "benefits_yes")
+
+# Create dependence plots for these influential features
+sv_dependence(shp_viz, v = top_features, share_y = TRUE) +
+  labs(title = "SHAP Dependence Plots",
+       subtitle = "Relationship between feature values and SHAP contributions")
+```
+
+### Analysis Based on SHAP Results
+
+Upon reviewing the SHAP plots, we can make the following observations
+regarding the most influential features in predicting the likelihood of
+seeking treatment.
+
+1.  **Most Impactful Features:**
+
+    -   **`work_interfere_not_applicable`** and
+        **`work_interfere_sometimes`** emerge as the top two features
+        with the highest mean absolute SHAP values. These features
+        likely represent how often work interferes with one's ability to
+        access care, and their significance suggests that work-related
+        challenges play a key role in the decision to seek mental health
+        treatment.
+
+    -   **`family_history_yes`** and **`work_interfere_often`** also
+        have strong influences, indicating that a history of family
+        mental health issues, as well as frequent work interference, are
+        critical factors in treatment-seeking behavior.
+
+    -   **`care_options_yes`** and **`work_interfere_rarely`** are also
+        noteworthy, reinforcing the importance of available care options
+        and the frequency of work interference.
+
+2.  **Beeswarm Plot Insights:** The beeswarm plot shows the distribution
+    of SHAP values for each feature, highlighting the magnitude and
+    direction of the impact of each feature. For instance, the large
+    spread of SHAP values for **`work_interfere_not_applicable`**
+    suggests a significant variation in its effect on predictions across
+    different individuals. The **`family_history_yes`** feature
+    similarly shows a broad distribution, indicating diverse impacts
+    depending on the value of this feature.
+
+3.  **Dependence Plot Insights:** The dependence plots further
+    illustrate how changes in key variables affect the model's
+    prediction. Features like **`work_interfere_often`** and
+    **`work_interfere_sometimes`** demonstrate non-linear effects, where
+    the SHAP values change in a non-linear fashion with respect to these
+    features. This suggests that while moderate work interference might
+    increase the likelihood of seeking treatment, high levels of
+    interference or no interference at all may have a diminishing
+    effect.
+
+4.  **Interaction Effects:** There are noticeable interactions between
+    features like **`work_interfere_sometimes`** and
+    **`family_history_yes`**, as seen in the dependence plots. These
+    interactions suggest that individuals with a family history of
+    mental health issues may be more affected by work interference,
+    which in turn influences their decision to seek treatment.
+
+### SHAP conclusion:
+
+After running the SHAP computations and reviewing the results, it is
+clear that **work interference**, both frequent and rare, plays a
+pivotal role in the likelihood of seeking mental health treatment. This
+aligns with the EDA, where work-related stressors were identified as a
+key factor in mental health decisions. Furthermore, features like
+**family history** and **available care options** have a substantial
+impact, underscoring the importance of both personal history and access
+to care in influencing treatment-seeking behavior. The non-linear
+patterns and interaction effects seen in the dependence plots provide
+valuable insights into how different combinations of these factors
+influence the model's predictions.
+
+# Final Conclusion
+
+In this project, we explored the **Neural Fingerprints of Depression in
+the Tech Industry**, using the **Mental Health in Tech Survey** dataset.
+Our goal was to analyze various mental health conditions, particularly
+depression, in the tech industry and develop a model to predict whether
+individuals seek treatment based on their survey responses.
+
+### Key Findings from Exploratory Data Analysis (EDA):
+
+-   Demographics: A large proportion of respondents are from the United
+    States, with males representing the majority. There is also a
+    notable portion of individuals who have a family history of mental
+    illness.
+
+-   Mental Health Conditions: Many respondents reported mental health
+    issues that "sometimes" interfere with work, with work interference
+    being a significant predictor of treatment-seeking behavior.
+
+-   Workplace Support: Mental health benefits and knowledge of available
+    care options were positively correlated with a higher likelihood of
+    seeking treatment.
+
+-   Stigma: Fear of mental health consequences at work was a barrier for
+    individuals seeking treatment, especially in environments where
+    there was a stigma surrounding mental health discussions.
+
+### Model Evaluation:
+
+We trained three classification models to predict whether individuals
+seek treatment for mental health issues:
+
+1.  Logistic Regression:
+
+    -   Achieved a solid baseline accuracy of 79.5% with an ROC AUC of
+        0.842.
+
+    -   The confusion matrix showed good performance in predicting both
+        classes but struggled with false negatives (missed treatment
+        seekers).
+
+2.  K-Nearest Neighbors (KNN):
+
+    -   Achieved 73.1% accuracy and a Kaplan-Meier score of 0.461.
+
+    -   The confusion matrix showed higher misclassification rates,
+        indicating that KNN's simplicity might not capture the
+        complexity of the relationships in the data.
+
+3.  Random Forest:
+
+    -   Outperformed both Logistic Regression and KNN with an accuracy
+        of 80.8% and a Kaplan-Meier score of 0.617.
+
+    -   The confusion matrix highlighted its superior performance, with
+        fewer false negatives and better handling of non-linear
+        relationships in the data.
+
+### Conclusion:
+
+The Random Forest model emerged as the best-performing model,
+outperforming both Logistic Regression and KNN in terms of accuracy, ROC
+AUC, and overall classification ability. It successfully captured the
+non-linear relationships in the data, making it the most reliable model
+for predicting whether an individual seeks treatment for mental health
+issues. The results suggest that work interference, family history, and
+workplace support are key features that influence treatment-seeking
+behavior, while stigma-related factors such as the fear of workplace
+repercussions remain significant barriers. The findings from this
+project can guide interventions aimed at improving mental health support
+in the workplace, particularly in the tech industry, where such issues
+are often under-reported or stigmatized. Employers who provide mental
+health benefits and foster an open environment are more likely to see
+employees seeking help, leading to better overall mental health outcomes
+in the workforce. This analysis provides valuable insights into the
+neural fingerprints of depression and highlights the potential for
+predictive models, coupled with SHAP-based explanations, to assist in
+early diagnosis and targeted interventions in mental health.
